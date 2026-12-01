@@ -1,0 +1,89 @@
+name: Publish photography
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - source.json
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      artifact_name: github-pages-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: photography
+      - name: Read shared source revision
+        id: source
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          source = json.load(open('photography/source.json'))
+          assert source['repository'] == 'RamonGilabert/ramongilabert.github.io'
+          assert re.fullmatch(r'[0-9a-f]{40}', source['commit'])
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('sha=' + source['commit'] + '\n')
+          PY
+      - uses: actions/checkout@v6
+        with:
+          repository: RamonGilabert/ramongilabert.github.io
+          ref: ${{ steps.source.outputs.sha }}
+          path: source
+          persist-credentials: false
+      - name: Verify shared gallery
+        working-directory: source
+        run: |
+          python3 tools/generate_photo_routes.py --check
+          python3 tools/test_photo_metadata.py
+          python3 tools/test_photography_export.py
+          node tools/test_fotografia_detail.mjs
+          node tools/test_fotografia_return_feel.mjs
+      - name: Export standalone gallery
+        run: python3 source/tools/export_photography.py --destination photography
+      - name: Commit synchronized gallery
+        working-directory: photography
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          git add public
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m "Sync photography from ${SOURCE_SHA}"
+            git push origin HEAD:main
+          fi
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          name: github-pages-${{ github.run_attempt }}
+          path: photography/public
+
+  publish:
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v5
+      - name: Publish to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ needs.prepare.outputs.artifact_name }}
